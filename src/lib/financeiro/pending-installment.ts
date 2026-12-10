@@ -44,3 +44,24 @@ export function isDefinitiveDbError(e: unknown): boolean {
   const code = typeof e === "object" && e !== null ? (e as { code?: string }).code : undefined;
   return !!code && (code === "22023" || code === "P0002" || code === "PT410" || code === "PT422" || code === "28000");
 }
+
+/**
+ * Após ler as parcelas do banco, remove somente a pendência local cuja chave é
+ * exatamente a registrada na parcela (pay_request_id / refund_request_id).
+ * Estado "paga"/"estornada" sozinho nunca libera; nada é reenviado.
+ */
+export function reconcileConfirmedInstallmentOps(storage: PendingStorage,
+  rows: ReadonlyArray<{ id: string; user_id: string; pay_request_id?: string | null; refund_request_id?: string | null }>): number {
+  let removed = 0;
+  const check = (kind: string, userId: string, scope: string, dbKey: string | null | undefined) => {
+    if (!dbKey) return;
+    let cur: PendingOp<unknown> | null = null;
+    try { cur = readPendingOp(storage, kind, userId, scope); } catch { return; } // pendência inválida: deixar para o usuário
+    if (cur && cur.requestId === dbKey) { storage.removeItem(keyOf(kind, userId, scope)); removed++; }
+  };
+  for (const r of rows) {
+    check("installment-pay", r.user_id, r.id, r.pay_request_id);
+    check("installment-refund", r.user_id, r.id, r.refund_request_id);
+  }
+  return removed;
+}

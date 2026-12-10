@@ -30,3 +30,34 @@ test("consulta de parcelas não trata previsão como gasto", () => {
   expect(msg).toMatch(/450,00 em parcelas previstas para os próximos 30 dias/);
   expect(msg).toContain("previsões");
 });
+
+const { reconcileConfirmedInstallmentOps } = await import("@/lib/financeiro/pending-installment");
+const seed = (s, kind, user, inst, requestId) => s.setItem(`atlas:pending-${kind}:v1:${user}:${inst}`, JSON.stringify({ version: 1, userId: user, requestId, payload: {} }));
+test("reconciliação: pagamento e estorno confirmados (mesma chave) somem da pendência local", () => {
+  const s = mem();
+  seed(s, "installment-pay", "u", "i1", "k-pay"); seed(s, "installment-refund", "u", "i2", "k-ref");
+  expect(reconcileConfirmedInstallmentOps(s, [
+    { id: "i1", user_id: "u", status: "paga", pay_request_id: "k-pay" },
+    { id: "i2", user_id: "u", status: "estornada", pay_request_id: "x", refund_request_id: "k-ref" },
+  ])).toBe(2);
+  expect(s.getItem("atlas:pending-installment-pay:v1:u:i1")).toBeNull();
+  expect(s.getItem("atlas:pending-installment-refund:v1:u:i2")).toBeNull();
+});
+test("reconciliação: sem chave no banco, chave diferente ou só status pago preservam a pendência", () => {
+  const s = mem();
+  seed(s, "installment-pay", "u", "i1", "k1"); seed(s, "installment-pay", "u", "i2", "k2"); seed(s, "installment-refund", "u", "i3", "k3");
+  expect(reconcileConfirmedInstallmentOps(s, [
+    { id: "i1", user_id: "u", status: "aberta", pay_request_id: null },
+    { id: "i2", user_id: "u", status: "paga", pay_request_id: "outra" },
+    { id: "i3", user_id: "u", status: "paga", pay_request_id: "k3", refund_request_id: null },
+  ])).toBe(0);
+  for (const k of ["pay:v1:u:i1", "pay:v1:u:i2", "refund:v1:u:i3"]) expect(s.getItem(`atlas:pending-installment-${k}`)).not.toBeNull();
+});
+test("reconciliação: só a parcela e o usuário confirmados são afetados", () => {
+  const s = mem();
+  seed(s, "installment-pay", "u", "i1", "k1"); seed(s, "installment-pay", "u", "i2", "k2"); seed(s, "installment-pay", "v", "i1", "k1");
+  expect(reconcileConfirmedInstallmentOps(s, [{ id: "i1", user_id: "u", pay_request_id: "k1" }, { id: "i2", user_id: "u", pay_request_id: null }])).toBe(1);
+  expect(s.getItem("atlas:pending-installment-pay:v1:u:i1")).toBeNull();
+  expect(s.getItem("atlas:pending-installment-pay:v1:u:i2")).not.toBeNull();
+  expect(s.getItem("atlas:pending-installment-pay:v1:v:i1")).not.toBeNull();
+});

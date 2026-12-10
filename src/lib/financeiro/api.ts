@@ -1,4 +1,5 @@
 import { readAllPages } from "@/lib/read-all-pages";
+import { reconcileConfirmedInstallmentOps } from "./pending-installment";
 import { supabase as _sb } from "@/integrations/supabase/client";
 import type {
   FinAccount,
@@ -168,12 +169,17 @@ export async function listInstallmentPlans(): Promise<FinInstallmentPlan[]> {
     .order("id", { ascending: true }));
 }
 export async function listInstallments(): Promise<FinInstallment[]> {
-  return readAllPages<FinInstallment>((count) => sb
+  const rows = await readAllPages<FinInstallment>((count) => sb
     .from("fin_installments")
     .select("*", { count })
     .order("due_date", { ascending: true })
     .order("number", { ascending: true })
     .order("id", { ascending: true }));
+  // Limpa só pendências locais cuja chave o banco já registrou (pagamento/estorno confirmado).
+  if (typeof window !== "undefined") {
+    try { reconcileConfirmedInstallmentOps(window.localStorage, rows); } catch { /* armazenamento indisponível */ }
+  }
+  return rows;
 }
 export interface InstallmentPlanInput {
   account_id: string;
