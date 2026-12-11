@@ -1,5 +1,5 @@
 import { readAllPages } from "@/lib/read-all-pages";
-import { reconcileConfirmedInstallmentOps } from "./pending-installment";
+import { reconcileConfirmedInstallmentOps, reconcilePendingPlanCreation } from "./pending-installment";
 import { supabase as _sb } from "@/integrations/supabase/client";
 import type {
   FinAccount,
@@ -162,11 +162,24 @@ export async function createTransfer(input: TransferInput, requestId: string, ex
 
 /* -------- Installment plans (compromissos) -------- */
 export async function listInstallmentPlans(): Promise<FinInstallmentPlan[]> {
-  return readAllPages<FinInstallmentPlan>((count) => sb
+  const rows = await readAllPages<FinInstallmentPlan>((count) => sb
     .from("fin_installment_plans")
     .select("*", { count })
     .order("created_at", { ascending: false })
     .order("id", { ascending: true }));
+  // Ao reabrir o app, reconcilia uma criação cuja resposta possa ter se perdido.
+  // Nenhuma pendência gera escrita aqui: somente leitura pela chave original.
+  if (typeof window !== "undefined") {
+    try {
+      const userId = await uid();
+      const result = await reconcilePendingPlanCreation(window.localStorage, userId, findInstallmentPlanByRequest);
+      if (result.status === "conflict") {
+        const { toast } = await import("sonner");
+        toast.error("A tentativa pendente tem a mesma chave de um parcelamento com dados diferentes. Nada foi alterado; verifique o histórico antes de continuar.");
+      }
+    } catch { /* Sem confirmação, a pendência e a lista já lida são preservadas. */ }
+  }
+  return rows;
 }
 export async function listInstallments(): Promise<FinInstallment[]> {
   const rows = await readAllPages<FinInstallment>((count) => sb
@@ -206,8 +219,9 @@ export async function createInstallmentPlan(input: InstallmentPlanInput, request
   if (!data || typeof data.plan_id !== "string") throw new Error("Resposta inesperada ao criar o parcelamento.");
   return data;
 }
-export async function findInstallmentPlanByRequest(requestId: string): Promise<FinInstallmentPlan | null> {
+export async function findInstallmentPlanByRequest(requestId: string, expectedUserId: string): Promise<FinInstallmentPlan | null> {
   const userId = await uid();
+  if (userId !== expectedUserId) throw new Error("A sessão mudou. Entre na conta deste parcelamento para verificá-lo.");
   const { data, error } = await sb.from("fin_installment_plans").select("*")
     .eq("user_id", userId).eq("client_request_id", requestId).maybeSingle();
   if (error) throw error;

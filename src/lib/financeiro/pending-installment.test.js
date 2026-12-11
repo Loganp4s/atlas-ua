@@ -61,3 +61,57 @@ test("reconciliação: só a parcela e o usuário confirmados são afetados", ()
   expect(s.getItem("atlas:pending-installment-pay:v1:u:i2")).not.toBeNull();
   expect(s.getItem("atlas:pending-installment-pay:v1:v:i1")).not.toBeNull();
 });
+
+const { reconcilePendingPlanCreation } = await import("@/lib/financeiro/pending-installment");
+const planInput = { account_id: "acc", description: "Notebook", category: "Eletrônicos", total_amount: 1200, installment_count: 12, first_due_date: "2026-12-20" };
+const planRow = { id: "plan", user_id: "u", client_request_id: "k-plan", ...planInput, status: "ativo" };
+const planKey = "atlas:pending-installment-plan:v1:u:new";
+
+test("recuperação da criação: resposta perdida é confirmada pela mesma chave e removida sem reenviar", async () => {
+  const s = mem(); seed(s, "installment-plan", "u", "new", "k-plan");
+  s.setItem(planKey, JSON.stringify({ version: 1, userId: "u", requestId: "k-plan", payload: planInput }));
+  const calls = [];
+  const result = await reconcilePendingPlanCreation(s, "u", async (...args) => { calls.push(args); return planRow; });
+  expect(result).toEqual({ status: "recovered", plan: planRow });
+  expect(calls).toEqual([["k-plan", "u"]]);
+  expect(s.getItem(planKey)).toBeNull();
+});
+
+test("recuperação após reabertura: sem registro confirmado preserva dados e reutiliza a mesma chave", async () => {
+  const s = mem(); let ids = 0;
+  const first = preparePendingOp(s, "installment-plan", "u", "new", planInput, () => `k-${++ids}`);
+  expect((await reconcilePendingPlanCreation(s, "u", async () => null)).status).toBe("pending");
+  // Nova inicialização do fluxo: mesmo armazenamento persistente, nenhuma nova chave.
+  const retry = preparePendingOp(s, "installment-plan", "u", "new", planInput, () => `k-${++ids}`);
+  expect(retry.requestId).toBe(first.requestId);
+  expect(ids).toBe(1);
+  expect(JSON.parse(s.getItem(planKey)).payload).toEqual(planInput);
+});
+
+test("recuperação: mesma chave com qualquer dado divergente é conflito e preserva tudo", async () => {
+  for (const patch of [{ account_id: "outra" }, { description: "Outro" }, { category: null }, { total_amount: 1201 }, { installment_count: 6 }, { first_due_date: "2026-12-21" }, { client_request_id: "outra" }, { user_id: "v" }]) {
+    const s = mem();
+    s.setItem(planKey, JSON.stringify({ version: 1, userId: "u", requestId: "k-plan", payload: planInput }));
+    const result = await reconcilePendingPlanCreation(s, "u", async () => ({ ...planRow, ...patch }));
+    expect(result.status).toBe("conflict");
+    expect(JSON.parse(s.getItem(planKey)).payload).toEqual(planInput);
+  }
+});
+
+test("recuperação: falha de comunicação preserva a tentativa para nova verificação", async () => {
+  const s = mem();
+  s.setItem(planKey, JSON.stringify({ version: 1, userId: "u", requestId: "k-plan", payload: planInput }));
+  await expect(reconcilePendingPlanCreation(s, "u", async () => { throw new TypeError("fetch failed"); })).rejects.toThrow("fetch failed");
+  expect(JSON.parse(s.getItem(planKey)).requestId).toBe("k-plan");
+});
+
+test("recuperação: sessões e usuários ficam isolados, sem consultar pendência alheia", async () => {
+  const s = mem();
+  s.setItem(planKey, JSON.stringify({ version: 1, userId: "u", requestId: "k-plan", payload: planInput }));
+  s.setItem("atlas:pending-installment-plan:v1:v:new", JSON.stringify({ version: 1, userId: "v", requestId: "k-plan", payload: planInput }));
+  const calls = [];
+  await reconcilePendingPlanCreation(s, "v", async (...args) => { calls.push(args); return { ...planRow, user_id: "v" }; });
+  expect(calls).toEqual([["k-plan", "v"]]);
+  expect(s.getItem("atlas:pending-installment-plan:v1:v:new")).toBeNull();
+  expect(s.getItem(planKey)).not.toBeNull();
+});

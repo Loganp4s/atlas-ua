@@ -4,6 +4,8 @@
  * pedido com a mesma chave (o banco devolve o original, sem duplicar).
  */
 import type { PendingStorage } from "./pending-contribution";
+import type { InstallmentPlanInput } from "./api";
+import type { FinInstallmentPlan } from "./types";
 
 export interface PendingOp<T> { version: 1; userId: string; requestId: string; payload: T }
 
@@ -64,4 +66,37 @@ export function reconcileConfirmedInstallmentOps(storage: PendingStorage,
     check("installment-refund", r.user_id, r.id, r.refund_request_id);
   }
   return removed;
+}
+
+export type PendingPlanRecovery =
+  | { status: "none" }
+  | { status: "pending"; requestId: string }
+  | { status: "recovered"; plan: FinInstallmentPlan }
+  | { status: "conflict"; requestId: string };
+
+function samePlanPayload(p: InstallmentPlanInput, row: FinInstallmentPlan): boolean {
+  return row.account_id === p.account_id && row.description === p.description &&
+    (row.category ?? null) === (p.category ?? null) && Number(row.total_amount) === p.total_amount &&
+    row.installment_count === p.installment_count && row.first_due_date === p.first_due_date;
+}
+
+/**
+ * Recupera uma criação inconclusiva sem reenviá-la. Só uma linha autenticada
+ * com o mesmo usuário, a mesma chave e exatamente os mesmos dados resolve a
+ * pendência; ausência, falha de leitura ou conflito nunca geram outra série.
+ */
+export async function reconcilePendingPlanCreation(
+  storage: PendingStorage,
+  userId: string,
+  lookup: (requestId: string, expectedUserId: string) => Promise<FinInstallmentPlan | null>,
+): Promise<PendingPlanRecovery> {
+  const pending = readPendingOp<InstallmentPlanInput>(storage, "installment-plan", userId, "new");
+  if (!pending) return { status: "none" };
+  const found = await lookup(pending.requestId, userId);
+  if (!found) return { status: "pending", requestId: pending.requestId };
+  if (found.user_id !== userId || found.client_request_id !== pending.requestId || !samePlanPayload(pending.payload, found)) {
+    return { status: "conflict", requestId: pending.requestId };
+  }
+  clearPendingOp(storage, "installment-plan", pending, "new");
+  return { status: "recovered", plan: found };
 }

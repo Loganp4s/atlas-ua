@@ -26,7 +26,7 @@ import { findInstallmentPlanByRequest, type InstallmentPlanInput, type Transacti
 import { InstallmentPreview } from "./InstallmentPreview";
 import { MAX_INSTALLMENTS, validatePlanInput } from "@/lib/financeiro/installments";
 import { discardPendingPlan, readPendingPlan } from "@/lib/financeiro/installment-actions";
-import { readPendingOp } from "@/lib/financeiro/pending-installment";
+import { reconcilePendingPlanCreation } from "@/lib/financeiro/pending-installment";
 import { confirmDelete } from "@/components/atlas/ConfirmHost";
 import type {
   FinAccount,
@@ -144,18 +144,18 @@ export function TransactionDialog({
   async function verifyPending() {
     if (!userId) return;
     try {
-      const p = readPendingOp(window.localStorage, "installment-plan", userId, "new");
-      if (!p) { setPendingPlan(false); return; }
-      const found = await findInstallmentPlanByRequest(p.requestId);
-      if (found) {
-        discardPendingPlan(userId);
+      const result = await reconcilePendingPlanCreation(window.localStorage, userId, findInstallmentPlanByRequest);
+      const { toast } = await import("sonner");
+      if (result.status === "recovered") {
         setPendingPlan(false);
         onOpenChange(false);
-        const { toast } = await import("sonner");
         toast.success("Esse parcelamento já estava registrado. Nada foi duplicado.");
-      } else {
-        const { toast } = await import("sonner");
+      } else if (result.status === "conflict") {
+        toast.error("A chave pertence a um parcelamento com dados diferentes. Nada foi alterado; verifique o histórico antes de continuar.");
+      } else if (result.status === "pending") {
         toast.info("Ainda não encontrei esse parcelamento. Confirme de novo a mesma tentativa — não haverá duplicação.");
+      } else {
+        setPendingPlan(false);
       }
     } catch (err) {
       const { toast } = await import("sonner");
